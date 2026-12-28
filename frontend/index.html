@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GeoRisk — проверка участка</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&display=swap" rel="stylesheet" />
+  <style>
+    body { font-family: "DM Sans", system-ui, sans-serif; }
+    #map { height: 70vh; min-height: 420px; z-index: 0; }
+    .leaflet-popup-content { margin: 12px 14px; max-width: 420px; }
+    .popup-scroll { max-height: 280px; overflow-y: auto; }
+    .popup-json { font-size: 10px; background: #0f172a; padding: 8px; border-radius: 6px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; margin-top: 8px; }
+    .leaflet-popup-content-wrapper {
+      background: #1e293b;
+      color: #e2e8f0;
+      border-radius: 10px;
+      box-shadow: 0 10px 40px rgba(0,0,0,0.45);
+    }
+    .leaflet-popup-tip { background: #1e293b; }
+    .popup-table { width: 100%; font-size: 12px; border-collapse: collapse; }
+    .popup-table td { padding: 4px 0; vertical-align: top; border-bottom: 1px solid #334155; }
+    .popup-table td:first-child { color: #94a3b8; padding-right: 10px; max-width: 140px; }
+    .legend-panel::-webkit-scrollbar { width: 6px; }
+    .legend-panel::-webkit-scrollbar-thumb { background: #475569; border-radius: 3px; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen">
+
+  <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur sticky top-0 z-50">
+    <div class="max-w-6xl mx-auto px-4 py-4 flex flex-col sm:flex-row items-center justify-center gap-3">
+      <div class="flex items-center gap-2 mr-auto sm:mr-0">
+        <span class="text-xl font-bold tracking-tight text-emerald-400">GeoRisk</span>
+        <span class="text-xs text-slate-500 hidden sm:inline">проверка ограничений</span>
+      </div>
+      <form id="search-form" class="flex w-full sm:w-auto max-w-xl gap-2 flex-1 sm:flex-initial justify-center">
+        <input
+          id="cn-input"
+          type="text"
+          placeholder="Кадастровый номер, напр. 77:05:0001005:19"
+          class="flex-1 min-w-0 px-4 py-2.5 rounded-lg bg-slate-800 border border-slate-600 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/60 focus:border-emerald-500"
+          autocomplete="off"
+        />
+        <button
+          type="submit"
+          id="btn-check"
+          class="px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+        >
+          Проверить
+        </button>
+      </form>
+    </div>
+    <p id="status-line" class="text-center text-xs text-slate-500 pb-2 hidden"></p>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-4 py-4">
+    <p class="text-xs text-slate-500 mb-3 text-center">
+      НСПД, региональные ПЗЗ, ФГИС ЛК, OpenStreetMap и рельеф Copernicus. Не заменяют кадастровую выписку и проектную документацию.
+    </p>
+
+    <div class="relative rounded-xl overflow-hidden border border-slate-700 shadow-2xl">
+      <div id="map"></div>
+
+      <div class="absolute top-3 right-3 z-[1000] w-72 max-h-[calc(70vh-24px)] overflow-y-auto legend-panel rounded-lg bg-slate-900/95 border border-slate-600 shadow-xl p-3 text-sm">
+        <h3 class="font-semibold text-slate-200 mb-2 text-xs uppercase tracking-wider">Слои</h3>
+        <div id="legend-controls" class="space-y-2"></div>
+      </div>
+
+      <div id="map-loader" class="hidden absolute inset-0 z-[999] bg-slate-950/70 flex items-center justify-center">
+        <div class="text-center">
+          <div class="w-10 h-10 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin mx-auto mb-3"></div>
+          <p class="text-slate-300 text-sm">Загрузка НСПД, региональной карты, лесного реестра, OSM и рельефа…</p>
+          <p class="text-slate-500 text-xs mt-1">до 4 минут</p>
+        </div>
+      </div>
+    </div>
+
+    <section id="object-section" class="mt-6 rounded-xl bg-slate-900 border border-slate-700 p-5 hidden">
+      <h2 class="text-lg font-semibold text-slate-100 mb-3">Сведения по кадастровому номеру</h2>
+      <div id="object-card" class="space-y-2 mb-4"></div>
+      <div id="object-tabs" class="space-y-2 mb-4"></div>
+      <div id="object-related" class="space-y-2"></div>
+    </section>
+
+    <section id="extra-section" class="mt-6 rounded-xl bg-slate-900 border border-slate-700 p-5 hidden">
+      <h2 class="text-lg font-semibold text-slate-100 mb-3">Дополнительные источники</h2>
+      <div id="extra-cost" class="mb-4"></div>
+      <div id="extra-regional" class="mb-4"></div>
+      <div id="extra-forest" class="mb-4"></div>
+      <div id="extra-osm" class="mb-4"></div>
+      <div id="extra-dem" class="mb-2"></div>
+    </section>
+
+    <section id="sources-section" class="mt-6 rounded-xl bg-slate-900 border border-slate-700 p-5 hidden">
+      <h2 class="text-lg font-semibold text-slate-100 mb-2">Что за слой и откуда</h2>
+      <p class="text-xs text-slate-500 mb-3">Каталог источников, чтобы можно было описать каждый слой: название, происхождение и смысл.</p>
+      <div id="sources-list" class="space-y-2"></div>
+    </section>
+
+    <section id="analysis-section" class="mt-6 rounded-xl bg-slate-900 border border-slate-700 p-5 hidden">
+      <h2 class="text-lg font-semibold text-slate-100 mb-2">Анализ участка</h2>
+      <p id="analysis-summary" class="text-base mb-4"></p>
+      <div id="analysis-items" class="hidden"></div>
+      <div id="warnings-block" class="mt-4 hidden">
+        <p class="text-xs text-amber-400/90 font-medium mb-1">Предупреждения</p>
+        <ul id="warnings-list" class="text-xs text-slate-400 list-disc list-inside"></ul>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const LEGEND_LABELS = {
+      parcel: "Участок",
+      extent: "Рамка поиска (1 км)",
+    };
+
+    /** Порядок отрисовки зон (снизу вверх), как в backend SEARCH_LAYERS */
+    const ZONE_LAYER_ORDER = [
+      "Иные ЗОУИТ",
+      "ЗОУИТ объектов культурного наследия",
+      "ЗОУИТ объектов энергетики, связи, транспорта",
+      "ЗОУИТ природных территорий",
+      "ЗОУИТ охраняемых объектов и безопасности",
+      "Территории объектов культурного наследия",
+      "Особо охраняемые природные территории ",
+      "Подтопление",
+      "Затопление",
+      "Здания",
+      "Сооружения",
+      "Объекты незавершенного строительства",
+      "Границы лесничеств · ФГИС ЛК",
+      "Границы участковых лесничеств · ФГИС ЛК",
+      "Лесные кварталы · ФГИС ЛК",
+      "Лесотаксационные выделы · ФГИС ЛК",
+      "Лесные участки · ФГИС ЛК",
+      "Категории защитных лесов · ФГИС ЛК",
+      "Зоны с особыми условиями использования территорий · ФГИС ЛК",
+      "Особо защитные участки лесов · ФГИС ЛК",
+      "Лесопарковые зоны · ФГИС ЛК",
+      "Зеленые зоны · ФГИС ЛК",
+      "Виды лесов в соответствии с их целевым назначением · ФГИС ЛК",
+      "Границы земель лесного фонда и земель иных категорий, на которых расположены леса · ФГИС ЛК",
+      "Вода OSM",
+      "Свалки и полигоны OSM",
+      "Дороги OSM",
+      "Энергетика OSM",
+      "Землепользование OSM",
+      "Охраняемые территории OSM",
+    ];
+
+    const OTHER_ZOUIT_TITLE = "Иные ЗОУИТ";
+
+    const GROUP_STYLES = {
+      parcel: { color: "#ef4444", fillColor: "#ef4444", weight: 3, fillOpacity: 0, dashArray: null },
+      extent: { color: "#fbbf24", fillColor: "#fbbf24", weight: 2, fillOpacity: 0, dashArray: "8 6" },
+      zouit: { color: "#f97316", fillColor: "#fb923c", weight: 2, fillOpacity: 0.22, dashArray: null },
+      zouit_other: { color: "#ea580c", fillColor: "#fdba74", weight: 2, fillOpacity: 0.18, dashArray: null },
+      okn: { color: "#b45309", fillColor: "#d97706", weight: 2, fillOpacity: 0.35, dashArray: null },
+      oopt: { color: "#22c55e", fillColor: "#4ade80", weight: 2, fillOpacity: 0.35, dashArray: null },
+      flood: { color: "#3b82f6", fillColor: "#60a5fa", weight: 2, fillOpacity: 0.4, dashArray: null },
+      building: { color: "#a78bfa", fillColor: "#c4b5fd", weight: 2, fillOpacity: 0.35, dashArray: null },
+      structure: { color: "#f472b6", fillColor: "#f9a8d4", weight: 2, fillOpacity: 0.3, dashArray: null },
+      construction: { color: "#94a3b8", fillColor: "#cbd5e1", weight: 2, fillOpacity: 0.3, dashArray: null },
+      related: { color: "#38bdf8", fillColor: "#7dd3fc", weight: 2, fillOpacity: 0.28, dashArray: null },
+      forest: { color: "#166534", fillColor: "#22c55e", weight: 2, fillOpacity: 0.2, dashArray: null },
+      pzz: { color: "#0f766e", fillColor: "#2dd4bf", weight: 2, fillOpacity: 0.28, dashArray: null },
+      osm_water: { color: "#0284c7", fillColor: "#38bdf8", weight: 3, fillOpacity: 0.25, dashArray: null },
+      osm_landfill: { color: "#a16207", fillColor: "#eab308", weight: 2, fillOpacity: 0.28, dashArray: null },
+      osm_road: { color: "#e2e8f0", fillColor: "#94a3b8", weight: 3, fillOpacity: 0.15, dashArray: null },
+      osm_power: { color: "#facc15", fillColor: "#fde047", weight: 2, fillOpacity: 0.2, dashArray: null },
+      osm_landuse: { color: "#84cc16", fillColor: "#bef264", weight: 2, fillOpacity: 0.18, dashArray: null },
+      osm_protected: { color: "#15803d", fillColor: "#86efac", weight: 2, fillOpacity: 0.22, dashArray: null },
+    };
+
+    const map = L.map("map", { zoomControl: true }).setView([55.75, 37.62], 10);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a>',
+      maxZoom: 19,
+    }).addTo(map);
+
+    const layerGroups = {};
+    let parcelLayer = null;
+
+    function mapLayerKey(props) {
+      return props.map_layer || props.layer_title || props.layer_group || "zouit";
+    }
+
+    function legendLabel(layerKey) {
+      return LEGEND_LABELS[layerKey] || layerKey;
+    }
+
+    function styleForFeature(feature) {
+      const props = feature.properties || {};
+      const ft = props.feature_type;
+      if (ft === "parcel") return { ...GROUP_STYLES.parcel };
+      if (ft === "extent") return { ...GROUP_STYLES.extent };
+      if (props.layer_group === "zouit") {
+        const key = props.layer_title === OTHER_ZOUIT_TITLE ? "zouit_other" : "zouit";
+        return { ...GROUP_STYLES[key] };
+      }
+      const base = GROUP_STYLES[props.layer_group] || GROUP_STYLES.related;
+      return { ...base };
+    }
+
+    function formatDetailValue(v) {
+      if (v == null || v === "") return "";
+      if (typeof v === "object") return JSON.stringify(v, null, 0);
+      return String(v);
+    }
+
+    function buildPopupHtml(props) {
+      const title = props.display_name || props.layer_title || "Объект";
+      const layer = props.layer_title || "";
+      const source = props.source_title || "НСПД";
+      const layerHelp = props.layer_description || "";
+      const details = props.details_ru || props.details_popup || {};
+      const keys = Object.keys(details);
+
+      let rows = "";
+      for (const k of keys) {
+        const v = details[k];
+        if (v == null || v === "") continue;
+        rows += `<tr><td>${escapeHtml(String(k))}</td><td>${escapeHtml(formatDetailValue(v))}</td></tr>`;
+      }
+
+      const tableBlock = rows
+        ? `<div class="popup-scroll"><table class="popup-table mt-2">${rows}</table></div>`
+        : `<p class="text-slate-400 text-xs mt-1">Атрибуты не получены. ${escapeHtml(layer)}</p>`;
+
+      const jsonBlock = keys.length
+        ? `<p class="text-xs text-slate-500 mt-2 mb-1">Полный словарь (${escapeHtml(source)})</p><pre class="popup-json">${escapeHtml(JSON.stringify(details, null, 2))}</pre>`
+        : "";
+
+      let badge = "";
+      if (props.feature_type === "zone" || props.feature_type === "forest" || props.feature_type === "osm" || props.feature_type === "regional") {
+        badge = props.intersects_parcel
+          ? '<span class="inline-block mt-2 text-xs px-2 py-0.5 rounded bg-red-900/60 text-red-200">Пересекает участок</span>'
+          : '<span class="inline-block mt-2 text-xs px-2 py-0.5 rounded bg-slate-700 text-slate-400">В рамке поиска (обрезано по экстенту)</span>';
+      }
+
+      return `
+        <div>
+          <strong class="text-emerald-300 text-sm">${escapeHtml(title)}</strong>
+          <p class="text-xs text-slate-400 mt-0.5">${escapeHtml(layer)}</p>
+          <p class="text-xs text-emerald-200/80 mt-0.5">Источник: ${escapeHtml(source)}</p>
+          ${layerHelp ? `<p class="text-xs text-slate-400 mt-1">${escapeHtml(layerHelp)}</p>` : ""}
+          ${badge}
+          ${tableBlock}
+          ${jsonBlock}
+        </div>`;
+    }
+
+    function escapeHtml(s) {
+      const d = document.createElement("div");
+      d.textContent = s;
+      return d.innerHTML;
+    }
+
+    function clearMapLayers() {
+      Object.values(layerGroups).forEach((lg) => map.removeLayer(lg));
+      Object.keys(layerGroups).forEach((k) => delete layerGroups[k]);
+      parcelLayer = null;
+    }
+
+    function ensureGroup(groupKey) {
+      if (!layerGroups[groupKey]) {
+        layerGroups[groupKey] = L.layerGroup();
+        layerGroups[groupKey].addTo(map);
+      }
+      return layerGroups[groupKey];
+    }
+
+    function legendStyleForLayer(layerKey, layerMetaByKey) {
+      if (layerKey === "parcel" || layerKey === "extent") return GROUP_STYLES[layerKey];
+      const grp = layerMetaByKey[layerKey];
+      if (grp === "zouit") {
+        return layerKey === OTHER_ZOUIT_TITLE ? GROUP_STYLES.zouit_other : GROUP_STYLES.zouit;
+      }
+      return GROUP_STYLES[grp] || GROUP_STYLES.related;
+    }
+
+    function renderLegend(groupsPresent, layerMetaByKey) {
+      const container = document.getElementById("legend-controls");
+      container.innerHTML = "";
+      const zoneKeys = ZONE_LAYER_ORDER.filter((k) => groupsPresent.has(k));
+      const extraKeys = [...groupsPresent].filter(
+        (k) => k !== "parcel" && k !== "extent" && !ZONE_LAYER_ORDER.includes(k)
+      );
+      const order = ["parcel", "extent", ...zoneKeys, ...extraKeys];
+      order.filter((k) => groupsPresent.has(k)).forEach((layerKey) => {
+        const style = legendStyleForLayer(layerKey, layerMetaByKey);
+        const safeId = "legend-" + layerKey.replace(/[^a-zA-Z0-9\u0400-\u04FF]+/g, "-");
+        const row = document.createElement("label");
+        row.className = "flex items-start gap-2 cursor-pointer text-slate-300 hover:text-white";
+        row.innerHTML = `
+          <input type="checkbox" id="${safeId}" checked class="rounded border-slate-500 text-emerald-600 focus:ring-emerald-500 mt-0.5 shrink-0" />
+          <span class="w-3 h-3 rounded-sm shrink-0 border border-slate-600 mt-0.5" style="background:${style.fillColor || style.color}; opacity:${style.fillOpacity ?? 0.35}"></span>
+          <span class="text-xs leading-snug">${escapeHtml(legendLabel(layerKey))}</span>`;
+        container.appendChild(row);
+        const cb = row.querySelector("input");
+        cb.addEventListener("change", () => {
+          const lg = layerGroups[layerKey];
+          if (!lg) return;
+          if (cb.checked) lg.addTo(map);
+          else map.removeLayer(lg);
+        });
+      });
+    }
+
+    function dictTableHtml(details) {
+      const entries = Object.entries(details || {}).filter(([, v]) => v != null && v !== "");
+      if (!entries.length) return '<p class="text-xs text-slate-500">Нет данных</p>';
+      let rows = "";
+      for (const [k, v] of entries) {
+        rows += `<div class="flex gap-2 text-xs py-1 border-b border-slate-700/80"><span class="text-slate-500 shrink-0 max-w-[45%]">${escapeHtml(k)}</span><span class="text-slate-200">${escapeHtml(formatDetailValue(v))}</span></div>`;
+      }
+      return rows;
+    }
+
+    function tabDataHtml(data) {
+      if (data == null) return '<p class="text-xs text-slate-500">Нет данных</p>';
+      if (Array.isArray(data)) {
+        if (!data.length) return '<p class="text-xs text-slate-500">Пусто</p>';
+        return `<ul class="text-xs text-slate-200 list-disc list-inside space-y-1">${data
+          .map((item) => `<li>${escapeHtml(formatDetailValue(item))}</li>`)
+          .join("")}</ul>`;
+      }
+      if (typeof data === "object") {
+        const keys = Object.keys(data);
+        if (!keys.length) return '<p class="text-xs text-slate-500">Пусто</p>';
+        let html = "";
+        for (const k of keys) {
+          html += `<div class="mb-2"><p class="text-xs text-slate-400 mb-1">${escapeHtml(k)}</p>${tabDataHtml(data[k])}</div>`;
+        }
+        return html;
+      }
+      return `<p class="text-xs text-slate-200">${escapeHtml(String(data))}</p>`;
+    }
+
+    function renderObjectInfo(payload) {
+      const section = document.getElementById("object-section");
+      const cardEl = document.getElementById("object-card");
+      const tabsEl = document.getElementById("object-tabs");
+      const relatedEl = document.getElementById("object-related");
+      const obj = payload.object;
+      if (!obj || !obj.card) {
+        section.classList.add("hidden");
+        return;
+      }
+      section.classList.remove("hidden");
+      const card = obj.card;
+      const summaryBits = [
+        ["Кадастровый номер", card.cadastral_number],
+        ["Слой", card.layer_title],
+        ["Адрес", card.address],
+        ["Площадь", card.area],
+        ["Категория", card.category],
+        ["Кадастровая стоимость", (card.details_ru || {})["Кадастровая стоимость (руб.)"]],
+        ["Удельная стоимость", (card.details_ru || {})["Удельный показатель кадастровой стоимости (руб./кв. м)"]],
+      ].filter(([, v]) => v != null && v !== "");
+      cardEl.innerHTML = `
+        <div class="rounded-lg bg-slate-800/80 border border-slate-600 p-3">
+          ${summaryBits
+            .map(
+              ([k, v]) =>
+                `<div class="flex gap-2 text-sm py-1 border-b border-slate-700/80"><span class="text-slate-500 shrink-0 w-40">${escapeHtml(k)}</span><span class="text-slate-100">${escapeHtml(String(v))}</span></div>`
+            )
+            .join("")}
+          <details class="mt-3">
+            <summary class="cursor-pointer text-sm text-emerald-300">Полный словарь атрибутов</summary>
+            <div class="mt-2">${dictTableHtml(card.details_ru)}</div>
+            <pre class="popup-json mt-2">${escapeHtml(JSON.stringify(card.raw_human_readable || card.details_ru || {}, null, 2))}</pre>
+          </details>
+        </div>`;
+
+      const hits = obj.search_hits || [];
+      let hitsHtml = "";
+      if (hits.length) {
+        hitsHtml = `<details class="rounded-lg bg-slate-800/80 border border-slate-600 p-3" open>
+          <summary class="cursor-pointer text-sm font-medium text-slate-100">Найдено поиском по КН: ${hits.length}</summary>
+          <div class="mt-2 space-y-2">${hits
+            .map(
+              (hit) =>
+                `<div class="text-xs text-slate-300">${escapeHtml(hit.layer_title || "")} — ${escapeHtml(hit.display_name || hit.cadastral_number || "")}</div>`
+            )
+            .join("")}</div></details>`;
+      }
+
+      const tabs = obj.tabs || {};
+      tabsEl.innerHTML =
+        hitsHtml +
+        Object.values(tabs)
+          .map((tab) => {
+            const count = tab.total_count || 0;
+            return `<details class="rounded-lg bg-slate-800/80 border border-slate-600 p-3">
+              <summary class="cursor-pointer text-sm font-medium text-slate-100">${escapeHtml(tab.tab_title)} <span class="text-slate-500 font-normal">(${count})</span></summary>
+              <div class="mt-2">${tab.found ? tabDataHtml(tab.data) : '<p class="text-xs text-slate-500">Нет данных</p>'}</div>
+            </details>`;
+          })
+          .join("");
+
+      const relatedCn = (obj.related_by_cn || []).filter((x) => x.found);
+      const relatedContour = obj.related_in_contour || [];
+      let relatedHtml = "";
+      if (relatedCn.length || relatedContour.length) {
+        relatedHtml += `<h3 class="text-sm font-semibold text-slate-200 mt-2">Связанные объекты</h3>`;
+      }
+      relatedCn.forEach((item) => {
+        relatedHtml += `<details class="rounded-lg bg-slate-800/80 border border-slate-600 p-3">
+          <summary class="cursor-pointer text-sm text-slate-100">${escapeHtml(item.cadastral_number || "")} <span class="text-slate-500">${escapeHtml(item.layer_title || "")}</span></summary>
+          <div class="mt-2">${dictTableHtml(item.details_ru)}</div>
+        </details>`;
+      });
+      relatedContour.forEach((item) => {
+        relatedHtml += `<details class="rounded-lg bg-slate-800/80 border border-slate-600 p-3">
+          <summary class="cursor-pointer text-sm text-slate-100">${escapeHtml(item.display_name || item.cadastral_number || "Объект")} <span class="text-slate-500">${escapeHtml(item.layer_title || "")}</span></summary>
+          <div class="mt-2">${dictTableHtml(item.details_ru)}</div>
+        </details>`;
+      });
+      relatedEl.innerHTML = relatedHtml;
+    }
+
+    function renderExtra(data) {
+      const section = document.getElementById("extra-section");
+      section.classList.remove("hidden");
+      const cost = data.cost || {};
+      const history = cost.history || [];
+      const historyHtml = history.length
+        ? `<ul class="text-xs text-slate-300 list-disc list-inside mt-2">${history
+            .map((row) => `<li>${escapeHtml(row.observed_at || "")}: ${escapeHtml(String(row.cost ?? "нет"))} руб.</li>`)
+            .join("")}</ul>`
+        : '<p class="text-xs text-slate-500 mt-2">Локальных повторных замеров ещё нет.</p>';
+      document.getElementById("extra-cost").innerHTML = `
+        <div class="rounded-lg bg-slate-800/80 border border-slate-600 p-3">
+          <p class="text-sm font-medium text-slate-100">Кадастровая стоимость</p>
+          <p class="text-xs text-slate-500 mt-1">Источник: ${escapeHtml(cost.source || "НСПД")}. Идея локальной истории — как в atomno-mcp/mcp-rosreestr.</p>
+          <p class="text-sm text-slate-200 mt-2">Текущая: ${escapeHtml(String(cost.current ?? "нет данных"))} руб.</p>
+          <p class="text-xs text-slate-400">Удельный показатель: ${escapeHtml(String(cost.specific ?? "нет данных"))} руб./кв. м</p>
+          <p class="text-xs text-slate-400 mt-2">${escapeHtml(cost.history_note || "")}</p>
+          ${historyHtml}
+        </div>`;
+
+      const regional = data.regional || {};
+      const regionalHits = regional.intersects_parcel || [];
+      document.getElementById("extra-regional").innerHTML = `
+        <div class="rounded-lg bg-slate-800/80 border border-slate-600 p-3">
+          <p class="text-sm font-medium text-slate-100">Региональная градостроительная карта</p>
+          <p class="text-xs text-slate-500 mt-1">${escapeHtml(regional.source || "Региональный источник выбирается по кадастровому округу.")}</p>
+          ${regional.skipped
+            ? `<p class="text-xs text-slate-500 mt-2">${escapeHtml(regional.note || "Для этого региона отдельная карта пока не подключена.")}</p>`
+            : `<p class="text-xs text-slate-400 mt-2">Объектов в рамке: ${escapeHtml(String(regional.count || 0))}</p>
+               ${regional.note ? `<p class="text-xs text-slate-500 mt-1">${escapeHtml(regional.note)}</p>` : ""}
+               ${regionalHits.length
+                 ? `<details class="mt-2" open><summary class="cursor-pointer text-xs text-emerald-300">Пересекает участок (${regionalHits.length})</summary>
+                     <div class="mt-2 space-y-1">${regionalHits.map((hit) => `<div class="text-xs text-slate-300">${escapeHtml(hit.layer_title)} — ${escapeHtml(hit.display_name)}</div>`).join("")}</div></details>`
+                 : '<p class="text-xs text-slate-500 mt-2">Пересечения региональных зон с участком не найдены или слой не ответил.</p>'}`}
+        </div>`;
+
+      const fgis = data.fgis || {};
+      const forestry = fgis.forestry || [];
+      const forestHits = fgis.intersects_parcel || [];
+      document.getElementById("extra-forest").innerHTML = `
+        <div class="rounded-lg bg-slate-800/80 border border-slate-600 p-3">
+          <p class="text-sm font-medium text-slate-100">Лесничество и лесной реестр</p>
+          <p class="text-xs text-slate-500 mt-1">Источник: ФГИС ЛК, публичная карта. Слои взяты из плагина NL_FGISLK_Layers.</p>
+          <p class="text-xs text-slate-400 mt-2">Объектов в рамке: ${escapeHtml(String(fgis.count || 0))}</p>
+          ${forestry.length
+            ? forestry.map((hit) => `<p class="text-sm text-slate-200 mt-1">${escapeHtml(hit.layer_title)} — ${escapeHtml(hit.display_name)}</p>`).join("")
+            : '<p class="text-xs text-slate-500 mt-2">Пересечения с границами лесничества не найдены или слой не ответил.</p>'}
+          ${forestHits.length
+            ? `<details class="mt-2"><summary class="cursor-pointer text-xs text-emerald-300">Слои, которые пересекают участок (${forestHits.length})</summary>
+                <div class="mt-2 space-y-1">${forestHits.map((hit) => `<div class="text-xs text-slate-300">${escapeHtml(hit.layer_title)} — ${escapeHtml(hit.display_name)}</div>`).join("")}</div></details>`
+            : ""}
+        </div>`;
+
+      const osm = data.osm || {};
+      const osmItems = osm.items || [];
+      document.getElementById("extra-osm").innerHTML = `
+        <div class="rounded-lg bg-slate-800/80 border border-slate-600 p-3">
+          <p class="text-sm font-medium text-slate-100">Окружение OpenStreetMap</p>
+          <p class="text-xs text-slate-500 mt-1">Источник: OSM через Overpass. Это альтернатива НСПД для дорог, рек, свалок и соседнего землепользования. Тот же OSM умеет скачивать osmnx.</p>
+          <p class="text-xs text-slate-400 mt-2">Объектов в рамке: ${escapeHtml(String(osm.count || 0))}</p>
+          ${osmItems.length
+            ? `<ul class="text-xs text-slate-300 list-disc list-inside mt-2">${osmItems.slice(0, 20).map((item) => `<li>${escapeHtml(item.layer_title)}: ${escapeHtml(item.name || "без названия")}${item.intersects_parcel ? " · пересекает участок" : ""}</li>`).join("")}</ul>`
+            : '<p class="text-xs text-slate-500 mt-2">Объекты OSM не получены.</p>'}
+        </div>`;
+
+      const dem = data.dem || {};
+      document.getElementById("extra-dem").innerHTML = `
+        <div class="rounded-lg bg-slate-800/80 border border-slate-600 p-3">
+          <p class="text-sm font-medium text-slate-100">Рельеф</p>
+          <p class="text-xs text-slate-500 mt-1">Источник: Copernicus DEM GLO-30, шаг около 30 м. Пакет dem-handler скачивает ту же модель.</p>
+          ${dem.ok
+            ? `<p class="text-sm text-slate-200 mt-2">Высота в центре участка: ${escapeHtml(String(dem.elevation_m))} м</p>
+               <p class="text-xs text-slate-400">В рамке поиска: от ${escapeHtml(String(dem.min_m))} до ${escapeHtml(String(dem.max_m))} м, перепад ${escapeHtml(String(dem.relief_span_m))} м</p>
+               <p class="text-xs text-slate-500 mt-1">${escapeHtml(dem.note || "")}</p>`
+            : '<p class="text-xs text-slate-500 mt-2">Рельеф не получен.</p>'}
+        </div>`;
+    }
+
+    function renderSources(data) {
+      const section = document.getElementById("sources-section");
+      const list = document.getElementById("sources-list");
+      const catalog = data.sources || {};
+      const sources = catalog.sources || [];
+      if (!sources.length) {
+        section.classList.add("hidden");
+        return;
+      }
+      section.classList.remove("hidden");
+      const statusLabel = {
+        connected: "подключён",
+        saved_region_only: "сохранён, только свой регион",
+        saved_unreachable: "сохранён, сейчас недоступен",
+        saved_need_file: "сохранён, нужен XML-файл",
+        saved_no_vector: "сохранён, векторного слоя пока нет",
+      };
+      const layerBlocks = [
+        ["Слои НСПД", catalog.nspd_layers || [], (x) => x.title, (x) => x.what],
+        ["Слои ФГИС ЛК", catalog.fgis_layers || [], (x) => x.title, (x) => x.what],
+        ["Слои OpenStreetMap", catalog.osm_layers || [], (x) => x.title, (x) => x.what],
+        ["Слои РГИС Московской области", catalog.mosreg_layers || [], (x) => x.title, (x) => x.what],
+        ["Слои ГИСОГД Челябинской области", catalog.chel_layers || [], (x) => x.title, (x) => x.what],
+        ["Разделы ГИСОГД Ленинградской области", catalog.gisogd_lo_sections || [], (x) => x.title, (x) => x.what],
+      ];
+      list.innerHTML = sources.map((src) => `
+        <details class="rounded-lg bg-slate-800/80 border border-slate-600 p-3">
+          <summary class="cursor-pointer text-sm font-medium text-slate-100">${escapeHtml(src.title)}
+            <span class="text-slate-500 font-normal">· ${escapeHtml(statusLabel[src.status] || src.status)} · ${escapeHtml(src.coverage || "")}</span>
+          </summary>
+          <p class="text-xs text-slate-400 mt-2">${escapeHtml(src.origin || "")}</p>
+          <p class="text-xs text-slate-300 mt-1">${escapeHtml(src.what || "")}</p>
+          <p class="text-xs text-slate-500 mt-1">${escapeHtml(src.limit || "")}</p>
+        </details>`).join("") +
+        layerBlocks.map(([title, rows, getTitle, getWhat]) => rows.length ? `
+        <details class="rounded-lg bg-slate-800/80 border border-slate-600 p-3">
+          <summary class="cursor-pointer text-sm font-medium text-slate-100">${escapeHtml(title)} <span class="text-slate-500 font-normal">(${rows.length})</span></summary>
+          <div class="mt-2 space-y-2">${rows.map((row) => `<div><p class="text-xs text-slate-200">${escapeHtml(getTitle(row))}</p><p class="text-xs text-slate-500">${escapeHtml(getWhat(row))}</p></div>`).join("")}</div>
+        </details>` : "").join("");
+    }
+
+    function renderAnalysis(data) {
+      const section = document.getElementById("analysis-section");
+      const summary = document.getElementById("analysis-summary");
+      section.classList.remove("hidden");
+      summary.textContent = data.analysis.summary;
+      summary.className = data.analysis.has_restrictions
+        ? "text-base text-amber-200"
+        : "text-base text-emerald-300";
+
+      const wBlock = document.getElementById("warnings-block");
+      const wList = document.getElementById("warnings-list");
+      if (data.warnings && data.warnings.length) {
+        wBlock.classList.remove("hidden");
+        wList.innerHTML = data.warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join("");
+      } else {
+        wBlock.classList.add("hidden");
+      }
+    }
+
+    function addGeoJsonLayer(features, { interactive = true, bindPopups = true } = {}) {
+      if (!features.length) return;
+      L.geoJSON(
+        { type: "FeatureCollection", features },
+        {
+          style: (f) => styleForFeature(f),
+          interactive,
+          onEachFeature: (feature, layer) => {
+            const props = feature.properties || {};
+            const g = mapLayerKey(props);
+            if (props.feature_type === "parcel") {
+              parcelLayer = layer;
+              ensureGroup("parcel").addLayer(layer);
+            } else if (props.feature_type === "extent") {
+              ensureGroup("extent").addLayer(layer);
+            } else {
+              ensureGroup(g).addLayer(layer);
+            }
+            if (bindPopups && props.feature_type !== "extent") {
+              layer.bindPopup(buildPopupHtml(props), { maxWidth: 420 });
+            }
+          },
+        }
+      );
+    }
+
+    function showGeoJson(geojson) {
+      clearMapLayers();
+      const groupsPresent = new Set();
+      const layerMetaByKey = {};
+      const extentFeatures = [];
+      const layerBuckets = {};
+
+      for (const f of geojson.features || []) {
+        if (f.properties?.feature_type === "extent") {
+          extentFeatures.push(f);
+          groupsPresent.add("extent");
+          continue;
+        }
+        const props = f.properties || {};
+        const key = mapLayerKey(props);
+        if (!layerBuckets[key]) layerBuckets[key] = [];
+        layerBuckets[key].push(f);
+        groupsPresent.add(key);
+        if (!layerMetaByKey[key]) layerMetaByKey[key] = props.layer_group;
+      }
+
+      addGeoJsonLayer(extentFeatures, { interactive: false, bindPopups: false });
+      if (layerGroups.extent) {
+        layerGroups.extent.eachLayer((l) => l.bringToBack());
+      }
+
+      const drawOrder = [...ZONE_LAYER_ORDER, "parcel"];
+      for (const key of drawOrder) {
+        const feats = layerBuckets[key];
+        if (feats?.length) addGeoJsonLayer(feats, { interactive: true, bindPopups: true });
+      }
+      for (const key of Object.keys(layerBuckets)) {
+        if (drawOrder.includes(key)) continue;
+        addGeoJsonLayer(layerBuckets[key], { interactive: true, bindPopups: true });
+      }
+      if (layerGroups[OTHER_ZOUIT_TITLE]) {
+        layerGroups[OTHER_ZOUIT_TITLE].eachLayer((l) => l.bringToBack());
+      }
+
+      renderLegend(groupsPresent, layerMetaByKey);
+
+      const bounds = [];
+      for (const f of geojson.features || []) {
+        if (f.properties?.feature_type === "extent") continue;
+        try {
+          const tmp = L.geoJSON(f);
+          const b = tmp.getBounds();
+          tmp.remove();
+          if (b.isValid()) bounds.push(b);
+        } catch (_) {}
+      }
+      if (bounds.length) {
+        const combined = bounds[0];
+        for (let i = 1; i < bounds.length; i++) combined.extend(bounds[i]);
+        map.fitBounds(combined, { padding: [40, 40], maxZoom: 16 });
+      }
+    }
+
+    function fitMapToResponse(data) {
+      const bbox = data.search_extent && data.search_extent.bbox;
+      if (bbox && bbox.length === 4) {
+        map.fitBounds([[bbox[1], bbox[0]], [bbox[3], bbox[2]]], { padding: [40, 40], maxZoom: 16 });
+      }
+    }
+
+    function setLoading(on) {
+      document.getElementById("map-loader").classList.toggle("hidden", !on);
+      document.getElementById("btn-check").disabled = on;
+      const status = document.getElementById("status-line");
+      if (on) {
+        status.textContent = "Запрос к НСПД, региональной карте, ФГИС ЛК, OSM и рельефу…";
+        status.classList.remove("hidden");
+      } else {
+        status.classList.add("hidden");
+      }
+    }
+
+    document.getElementById("search-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const cn = document.getElementById("cn-input").value.trim();
+      if (!cn) return;
+
+      setLoading(true);
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 240000);
+      try {
+        const res = await fetch(`/api/analyze?cn=${encodeURIComponent(cn)}`, { signal: ctrl.signal });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(body.detail || `Ошибка ${res.status}`);
+        }
+        showGeoJson(body.geojson);
+        fitMapToResponse(body);
+        renderObjectInfo(body);
+        renderExtra(body);
+        renderSources(body);
+        renderAnalysis(body);
+      } catch (err) {
+        const msg = err && err.name === "AbortError"
+          ? "Проверка заняла слишком много времени. Повторите через минуту."
+          : (err.message || "Не удалось выполнить проверку");
+        alert(msg);
+      } finally {
+        clearTimeout(timer);
+        setLoading(false);
+      }
+    });
+
+    document.getElementById("cn-input").value = "50:20:0020302:121";
+  </script>
+</body>
+</html>
